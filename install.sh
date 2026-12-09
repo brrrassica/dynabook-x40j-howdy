@@ -34,14 +34,20 @@ TS=$(date +%Y%m%d-%H%M%S)
 
 echo ">> User: $REAL_USER ($REAL_HOME)"
 
-# ---------------------------------------------------------------- packages
+# ------------------------------------------------------- packages
 echo ">> Installing packages..."
-pacman -Q howdy &>/dev/null || omarchy pkg aur add howdy || {
+# makepkg (and thus yay/omarchy pkg aur) refuses to run as root; run the
+# AUR helper as the invoking desktop user. It calls sudo internally for
+# the final pacman install, so no interaction is needed.
+aur_install() {
+	sudo -H -u "$REAL_USER" omarchy pkg aur add "$@"
+}
+pacman -Q howdy &>/dev/null || aur_install howdy || {
 	echo "howdy not installed; install it (AUR) plus python-dlib and re-run." >&2
 	exit 1
 }
-pacman -Q pam-python-git &>/dev/null || omarchy pkg aur add pam-python-git
-pacman -Q python-dlib &>/dev/null || omarchy pkg aur add python-dlib
+pacman -Q pam-python-git &>/dev/null || aur_install pam-python-git
+pacman -Q python-dlib &>/dev/null || aur_install python-dlib
 pacman -Q python-opencv &>/dev/null || pacman -S --noconfirm --needed python-opencv
 pacman -Q v4l-utils &>/dev/null || pacman -S --noconfirm --needed v4l-utils
 pacman -Q gcc &>/dev/null || pacman -S --noconfirm --needed gcc
