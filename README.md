@@ -41,7 +41,7 @@ surface-howdy's lifecycle. Full story: `research/README.md`.
 │  Authentic"  │  640x360@15  │              │  dlib     └─────┬──────┘
 └──────────────┘              └──────────────┘                 │ match?
                                        ▲                       ▼
-                                       │ off: emitter dark again
+                                       │ strobing lit/dark frames
                                        └────────────────────────┘
 ```
 
