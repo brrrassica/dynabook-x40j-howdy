@@ -85,25 +85,31 @@ def doAuth(pamh):
 	"""Starts authentication in a separate process"""
 
 	# Abort if Howdy is disabled
-	if config.getboolean("core", "disabled"):
+	if config.getboolean("core", "disabled", fallback=False):
 		return pamh.PAM_AUTHINFO_UNAVAIL
 
-	# Abort if we're in a remote SSH env
-	if config.getboolean("core", "ignore_ssh"):
+	# Abort if we're in a remote SSH env (renamed abort_if_ssh in howdy 3)
+	abort_ssh = config.getboolean(
+		"core", "abort_if_ssh",
+		fallback=config.getboolean("core", "ignore_ssh", fallback=True))
+	if abort_ssh:
 		if "SSH_CONNECTION" in os.environ or "SSH_CLIENT" in os.environ or "SSHD_OPTS" in os.environ:
 			return pamh.PAM_AUTHINFO_UNAVAIL
 
-	# Abort if lid is closed
-	if config.getboolean("core", "ignore_closed_lid"):
+	# Abort if lid is closed (renamed abort_if_lid_closed in howdy 3)
+	abort_lid = config.getboolean(
+		"core", "abort_if_lid_closed",
+		fallback=config.getboolean("core", "ignore_closed_lid", fallback=True))
+	if abort_lid:
 		if any("closed" in open(f).read() for f in glob.glob("/proc/acpi/button/lid/*/state")):
 			return pamh.PAM_AUTHINFO_UNAVAIL
 
+	# Alert the user that we are doing face detection
+	if config.getboolean("core", "detection_notice", fallback=False):
+		pamh.conversation(pamh.Message(pamh.PAM_TEXT_INFO, "Attempting face detection"))
+
 	# Set up syslog
 	syslog.openlog("[HOWDY]", 0, syslog.LOG_AUTH)
-
-	# Alert the user that we are doing face detection
-	if config.getboolean("core", "detection_notice"):
-		pamh.conversation(pamh.Message(pamh.PAM_TEXT_INFO, "Attempting face detection"))
 
 	user = pamh.get_user()
 	syslog.syslog(syslog.LOG_INFO, "Attempting facial authentication for user " + user)
