@@ -3,3 +3,10 @@ plans/
 *.o
 *.png
 !research/**
+!assets/**
+site/.venv/
+site/_build/
+__pycache__/
+emitter/msxu-faceauth
+emitter/ir-toggle-usb
+emitter/chicony-ir-toggle
