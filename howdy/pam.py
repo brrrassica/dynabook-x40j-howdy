@@ -1,8 +1,12 @@
 # /lib/security/howdy/pam.py - Python 3 port of the packaged (Python 2)
 # howdy 2.6.1 PAM interface, extended for the Dynabook PORTEGE X40-J IR
-# camera: the 940 nm flood emitter is vendor-controlled and dark by
-# default, so the root helper (`howdy-camera-ir-setup.sh on`) lights it
-# just before the face check and extinguishes it (`off`) right after.
+# camera: the 940 nm flood emitter only strobes once the host selects
+# face-authentication mode (MSXU control, see research/README.md), so the
+# root helper (`howdy-camera-ir-setup.sh on`) sets the mode - capture
+# verified, with a rebind fallback - just before the face check, and
+# returns the camera to plain-stream mode (`off`) right after. The
+# emitter hardware only fires while the camera streams, so nothing is
+# visible between auths regardless of mode.
 # The camera itself is a plain UVC GREY device (/dev/video2) that Howdy
 # reads directly - no loopback bridge needed (unlike surface-howdy) -
 # and it only streams while compare.py holds it open, so the camera is
@@ -52,16 +56,20 @@ def _helper(action):
 
 
 def start_bridge(user):
-	"""Light the IR emitter so compare.py gets illuminated frames"""
+	"""Select face-authentication mode (emitter strobes) and verify by
+	capture - the helper re-applies via an interface rebind if the MSXU
+	state was lost. Strobing is active within ~0.7 s in the fast path."""
 	_helper('on')
-	# The camera node opens in milliseconds; leave a brief settle so the
-	# first frames compare.py reads are already stable.
+	# compare.py needs to see lit frames within its first reads: the
+	# helper already capture-verified strobing, so a short settle for
+	# exposure auto-tuning (lit means ramp 33->46 over ~2 s) suffices.
 	subprocess.run(['sleep', '0.5'], timeout=5)
 
 
 def stop_bridge(user):
-	"""Extinguish the emitter immediately after authentication finished
-	(LED off, camera fully idle between auths)"""
+	"""Back to plain-stream mode (best effort). The emitter hardware only
+	fires while the camera streams, so the LED is dark between auths
+	either way - this mainly keeps the camera in a defined state."""
 	_helper('off')
 
 
