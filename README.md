@@ -14,11 +14,13 @@ on-demand for free (a UVC device only streams while a file descriptor
 holds it).
 
 The one hardware quirk that research uncovered: the **940 nm flood
-emitter is vendor-controlled and dark by default**. The camera streams
-constant ~16/255 frames until a USB extension-unit control (unit 14,
-selector 3, per the USB descriptor) lights it. That single privileged
-control request is what this project adds; everything else is stock
-Howdy behavior with surface-howdy's lifecycle.
+emitter only strobes once the host selects face-authentication mode**
+through Microsoft's camera extension unit (MSXU — the same mechanism
+Windows Hello uses; Linux never does, so out of the box the camera
+streams flat ~16/255 ambient IR). One privileged `UVCIOC_CTRL_QUERY`
+on unit 14, selector 6 (an undeclared-but-working 9-byte control) is
+what this project adds; everything else is stock Howdy behavior with
+surface-howdy's lifecycle. Full story: `research/README.md`.
 
 ```
 ─────  per sudo / lock-screen authentication  ──────────────────────────
@@ -46,15 +48,16 @@ Howdy behavior with surface-howdy's lifecycle.
 ## How a `sudo` authentication works
 
 1. PAM invokes Howdy's `pam.py` (`auth sufficient pam_python3.so ...`).
-2. `pam.py` runs the root helper with `on` — it applies the discovered
-   USB control that lights the 940 nm flood emitter (first run
-   auto-discovers and caches the working control in
-   `/etc/howdy-camera-ir-emitter.conf`), then waits ~0.5 s.
+2. `pam.py` runs the root helper with `on` — it selects face-auth mode
+   through the MSXU control and capture-verifies the strobe (fallback:
+   brief uvcvideo rebind + re-apply), then waits ~0.5 s.
 3. `compare.py` opens `/dev/video2` directly (plain UVC — no bridge)
    and matches the live stream against your enrolled models (YuNet
    face detection when available — needed for IR frames).
-4. `pam.py` runs the helper with `off` — emitter dark, LED off; the
-   camera stops streaming the moment compare.py exits.
+4. `pam.py` runs the helper with `off` (best-effort plain-stream
+   mode); the camera stops streaming the moment compare.py exits, and
+   the emitter only fires while streaming anyway — nothing is lit
+   between auths.
 5. Success → authenticated. Failure → password fallback via `system-auth`.
 
 Subsequent `sudo` calls within the 5-minute timestamp window don't
@@ -63,14 +66,15 @@ re-trigger the camera at all.
 ## Layout
 
 ```
-emitter/    chicony-ir-toggle.c   vendored upstream tool (MIT, reference)
-            ir-toggle-usb.c       targeted usbfs toggle for THIS camera
+emitter/    msxu-faceauth.c       production emitter tool (MSXU control)
+            ir-toggle-usb.c       diagnostic usbfs probe for THIS camera
+            chicony-ir-toggle.c   vendored upstream tool (MIT, reference)
 bridge/     howdy-camera-ir-setup.sh  root helper: on / off / probe
             howdy-enroll.sh       bridge-aware enrollment wrapper
 howdy/      pam.py                PAM module (emitter lifecycle)
             compare.py, yunet_detector.py, user-config.example.ini
 scripts/    camera-probe.sh       read-only camera-stack inventory
-            camera-test.sh        ir / emitter-probe / rgb live tests
+            camera-test.sh        ir / probe / rgb live tests
             ir-frame-check.py     "are the frames illuminated?" validator
 research/   README.md             findings, USB descriptor analysis, links
             probe-output.txt      raw evidence from this machine
@@ -91,8 +95,8 @@ Tested on Omarchy 4.5 (Arch), PORTEGE X40-J (PPH11A), Chicony 04f2:b6f0.
 ```bash
 git clone <this-repo> dynabook-x40j-howdy
 cd dynabook-x40j-howdy
-sudo ./install.sh          # installs packages, builds emitter tools,
-                           # auto-discovers the emitter control (~30 s),
+sudo ./install.sh          # installs packages, builds the MSXU emitter
+                           # tool, capture-verifies the emitter (probe),
                            # wires PAM for sudo + lock screen
 sudo howdy-enroll          # enroll your face — emitter-aware wrapper
                            # (plain `sudo howdy add` races with the PAM
@@ -104,8 +108,8 @@ The installer:
 - installs the root helper + a sudoers `NOPASSWD` rule for the
   installing user limited to exactly that script, and adds your user to
   the `video` group
-- runs the one-time emitter-control discovery (capture-brightness
-  validated) and caches the result
+- capture-verifies the emitter strobing (with an automatic rebind
+  fallback if the camera booted into its dark state)
 - installs the patched `pam.py` (backup kept) and the YuNet face
   detector (`yunet.onnx`, downloaded once — dlib's HOG never fires on
   IR frames)
@@ -140,7 +144,7 @@ screen). The installer drops a starter file:
 
 ```ini
 [video]
-dark_threshold = 60   # tolerate the dark unlit IR background (1-100)
+dark_threshold = 60   # % of fully-black pixels a frame may have
 # certainty = 3.5     # matching strictness (lower = stricter)
 # timeout = 6         # seconds to scan before password fallback
 ```
@@ -164,8 +168,8 @@ sudo howdy test                               # live preview window
 sudo howdy list                               # enrolled models
 journalctl -t "[HOWDY]"                       # auth log
 sudo scripts/camera-probe.sh                  # full camera-stack inventory
-sudo scripts/camera-test.sh ir                # end-to-end on/off emitter proof
-sudo scripts/camera-test.sh emitter-probe     # re-run control discovery
+sudo scripts/camera-test.sh ir                # end-to-end strobe proof (saves PNG)
+sudo scripts/camera-test.sh probe             # MSXU state + capture check
 ```
 
 ## Notes & caveats
@@ -179,12 +183,13 @@ sudo scripts/camera-test.sh emitter-probe     # re-run control discovery
   (password fallback applies).
 - **RGB camera stays fully free** for normal use (video calls etc.) —
   authentication only ever touches the IR node `/dev/video2`.
-- **Emitter off = LED off**: the helper extinguishes the flood after
-  every check; nothing lights between authentications.
-- **Status**: hardware probed and verified; emitter-control discovery
-  pending one interactive `sudo` run (see research/README.md §2.3).
-  If the targeted probe fails, the documented fallback is
-  `linux-enable-ir-emitter` (auto-configures any UVC camera).
+- **Emitter off between auths**: the flood emitter only fires while
+  the camera streams, and no stream exists between checks — the red
+  LED stays dark regardless of the stored mode.
+- **Status**: hardware probed and verified end-to-end — the emitter
+  strobes (LED-confirmed) under the MSXU control; Howdy itself is not
+  yet installed on this machine, so the PAM path is wired but
+  unexercised until `sudo ./install.sh` + `sudo howdy-enroll`.
 - `howdy/pam.py` is a derivative of Howdy (AGPL-3.0-or-later);
   `emitter/chicony-ir-toggle.c` is vendored MIT; the rest of the repo is
   MIT-licensed (see `LICENSE`).
