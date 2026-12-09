@@ -273,7 +273,7 @@ rm -rf /usr/lib/howdy/__pycache__ /usr/lib/howdy/cli/__pycache__ \
 # must not overwrite the pristine snapshot with an already-seded config.
 ls /etc/howdy/config.ini.bak.* >/dev/null 2>&1 \
 	|| cp -a /etc/howdy/config.ini "/etc/howdy/config.ini.bak.$TS"
-sed -i 's|^dark_threshold = .*|dark_threshold = 60|' /etc/howdy/config.ini
+sed -i 's|^dark_threshold = .*|dark_threshold = 85|' /etc/howdy/config.ini
 # dlib encodings on noisy IR frames (5-landmark predictor) have
 # intra-person distances around 0.5; the default 3.5 (0.35) can
 # never match. 7.0 still leaves impostor distances (0.75+) out.

@@ -55,7 +55,7 @@ installer drops a starter file:
 
 ```ini
 [video]
-dark_threshold = 60   # % of fully-black pixels a frame may have
+dark_threshold = 85   # % of fully-black pixels a frame may have
 # certainty = 7.0     # matching strictness (lower = stricter)
 # timeout = 10        # seconds to scan before password fallback
 ```

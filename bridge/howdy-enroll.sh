@@ -18,6 +18,6 @@ trap cleanup EXIT INT TERM
 
 # The emitter control settles immediately; a short pause lets the first
 # frames flow before howdy's capture starts.
-sleep 1
+sleep 2
 
 howdy add "$@"
