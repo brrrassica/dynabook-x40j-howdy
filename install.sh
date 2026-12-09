@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+# Install passwordless (face-based) sudo via Howdy on the Dynabook
+# PORTEGE X40-J (Windows Hello IR camera, Chicony 04f2:b6f0).
+#
+# What it does:
+#   1. Installs required packages (repo + AUR)
+#   2. Builds and installs the IR emitter tools + root helper
+#   3. Discovers the emitter control (one-time capture-verified probe)
+#   4. Installs the Python-3 PAM module (on-demand emitter + camera) into Howdy
+#   5. Wires Howdy into /etc/pam.d/sudo (face first, password fallback)
+#
+# After install: run `sudo howdy-enroll` to enroll your face, then test with
+# `sudo -k && sudo -v`.
+#
+# Unlike surface-howdy there is no v4l2loopback bridge, no ffmpeg, no
+# systemd user unit and no kernel patches: the IR camera is a plain UVC
+# GREY device (/dev/video2) that Howdy reads directly. The only hardware
+# quirk is the vendor-controlled flood emitter (see bridge/ and research/).
+set -euo pipefail
+
+if [ "$(id -u)" -ne 0 ]; then
+	echo "Run with sudo." >&2
+	exit 1
+fi
+
+REAL_USER="${SUDO_USER:-$(id -un 1000 2>/dev/null || echo '')}"
+[ -n "$REAL_USER" ] || { echo "Cannot determine invoking user (SUDO_USER)."; exit 1; }
+REAL_HOME=$(getent passwd "$REAL_USER" | cut -d: -f6)
+# A failed lookup (SSSD/LDAP hiccup, unknown uid) would otherwise leave
+# REAL_HOME empty and silently create root-owned paths outside any home.
+[ -n "$REAL_HOME" ] || { echo "Cannot determine home directory for user: $REAL_USER" >&2; exit 1; }
+REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
+TS=$(date +%Y%m%d-%H%M%S)
+
+echo ">> User: $REAL_USER ($REAL_HOME)"
+
+# ---------------------------------------------------------------- packages
+echo ">> Installing packages..."
+pacman -Q howdy &>/dev/null || omarchy pkg aur add howdy || {
+	echo "howdy not installed; install it (AUR) plus python-dlib and re-run." >&2
+	exit 1
+}
+pacman -Q pam-python-git &>/dev/null || omarchy pkg aur add pam-python-git
+pacman -Q python-dlib &>/dev/null || omarchy pkg aur add python-dlib
+pacman -Q python-opencv &>/dev/null || pacman -S --noconfirm --needed python-opencv
+pacman -Q v4l-utils &>/dev/null || pacman -S --noconfirm --needed v4l-utils
+pacman -Q gcc &>/dev/null || pacman -S --noconfirm --needed gcc
+
+# ------------------------------------------------------- emitter tools
+echo ">> Building and installing the IR emitter tools..."
+install -Dm755 "$REPO_DIR/bridge/howdy-camera-ir-setup.sh" /usr/local/bin/howdy-camera-ir-setup.sh
+install -Dm755 "$REPO_DIR/scripts/ir-frame-check.py"       /usr/local/bin/howdy-ir-frame-check.py
+install -Dm755 "$REPO_DIR/bridge/howdy-enroll.sh"          /usr/local/bin/howdy-enroll
+gcc "$REPO_DIR/emitter/ir-toggle-usb.c" -o /usr/local/bin/ir-toggle-usb
+gcc "$REPO_DIR/emitter/chicony-ir-toggle.c" -o /usr/local/bin/chicony-ir-toggle
+chmod 755 /usr/local/bin/ir-toggle-usb /usr/local/bin/chicony-ir-toggle
+
+# The user-unit/PAM flow invokes the root helper without a password
+# prompt (PAM can't interact). Rule is limited to this script and the
+# installing user.
+install -d -m755 /etc/sudoers.d
+printf '%s ALL=(root) NOPASSWD: /usr/local/bin/howdy-camera-ir-setup.sh\n' "$REAL_USER" \
+	> /etc/sudoers.d/howdy-camera-ir-setup
+chmod 440 /etc/sudoers.d/howdy-camera-ir-setup
+visudo -c -f /etc/sudoers.d/howdy-camera-ir-setup || {
+	echo "sudoers validation failed; removing." >&2
+	rm -f /etc/sudoers.d/howdy-camera-ir-setup
+	exit 1
+}
+# Manual testing runs as the user (a logind ACL already grants access to
+# the video nodes, but keep the group membership for robustness).
+id -nG "$REAL_USER" | grep -qw video || usermod -aG video "$REAL_USER"
+
+# Record the installed mode so uninstall.sh knows which artifacts to remove.
+printf '%s\n' "ir" > /etc/howdy-camera-mode
+
+# ------------------------------------------------- emitter discovery
+if [ -f /etc/howdy-camera-ir-emitter.conf ]; then
+	echo ">> Emitter control already discovered (/etc/howdy-camera-ir-emitter.conf)"
+else
+	echo ">> Discovering the IR emitter control (one-time, ~30 s)..."
+	echo "   Point the laptop at your face or a wall; the probe validates by"
+	echo "   measuring captured-frame brightness, not by looking at the LED."
+	if ! /usr/local/bin/howdy-camera-ir-setup.sh probe; then
+		echo ">> WARNING: no working emitter control found. See research/README.md" >&2
+		echo "   and try linux-enable-ir-emitter (auto-configures any UVC camera);" >&2
+		echo "   install.sh can still proceed but face checks will be dark." >&2
+		sleep 2
+	fi
+	/usr/local/bin/howdy-camera-ir-setup.sh off 2>/dev/null || true
+fi
+
+# --------------------------------------------------------- howdy pam module
+echo ">> Installing Python-3 PAM module (backup of previous version kept)..."
+cp -a /usr/lib/security/howdy/pam.py "/usr/lib/security/howdy/pam.py.bak.$TS"
+install -m644 "$REPO_DIR/howdy/pam.py" /usr/lib/security/howdy/pam.py
+
+# compare.py: add support for a per-user override config (HOWDY_USER_CONFIG)
+cp -a /usr/lib/security/howdy/compare.py "/usr/lib/security/howdy/compare.py.bak.$TS"
+install -m644 "$REPO_DIR/howdy/compare.py" /usr/lib/security/howdy/compare.py
+
+# YuNet face detector (fast DNN, works on IR frames where dlib fails)
+install -m644 "$REPO_DIR/howdy/yunet_detector.py" /usr/lib/security/howdy/yunet_detector.py
+if [ ! -f /usr/lib/security/howdy/dlib-data/yunet.onnx ]; then
+	# Download to a temp file and move into place only on success: a failed
+	# curl must not leave a truncated model that blocks re-download.
+	YUNET_TMP=$(mktemp /usr/lib/security/howdy/dlib-data/.yunet.XXXXXX)
+	if curl -fsSL "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx" \
+		-o "$YUNET_TMP" \
+		&& mv "$YUNET_TMP" /usr/lib/security/howdy/dlib-data/yunet.onnx \
+		&& chmod 644 /usr/lib/security/howdy/dlib-data/yunet.onnx; then
+		echo ">> Downloaded YuNet face detector model"
+	else
+		rm -f "$YUNET_TMP"
+		echo ">> WARNING: could not download yunet.onnx; falling back to dlib detectors" >&2
+	fi
+fi
+chmod 644 /usr/lib/security/howdy/dlib-data/yunet.onnx 2>/dev/null || true
+
+# cli/add.py: same YuNet preference for enrollment (file not vendored, patch inline)
+ADD_PY=/usr/lib/security/howdy/cli/add.py
+if [ -f "$ADD_PY" ] && ! grep -q yunet_detector "$ADD_PY"; then
+	# Pre-validate the template before touching anything: a Howdy update that
+	# changed add.py must not abort the whole install (set -e) after pam.py,
+	# compare.py, yunet_detector.py, bridge and sudoers were already installed.
+	if ! grep -qF 'use_cnn = config.getboolean("core", "use_cnn", fallback=False)' "$ADD_PY" \
+		|| ! grep -qF 'face_locations = face_detector(gsframe, 1)' "$ADD_PY"; then
+		echo ">> WARNING: add.py template changed; skipping YuNet enrollment patch" >&2
+	else
+	cp -a "$ADD_PY" "$ADD_PY.bak.$TS"
+	if ! python3 - "$ADD_PY" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = """use_cnn = config.getboolean("core", "use_cnn", fallback=False)
+if use_cnn:
+	face_detector = dlib.cnn_face_detection_model_v1(path + "/../dlib-data/mmod_human_face_detector.dat")
+else:
+	face_detector = dlib.get_frontal_face_detector()"""
+new = old + """
+
+# Prefer the fast YuNet (OpenCV DNN) detector when available: dlib HOG
+# never fires on IR frames and the CNN takes 20+ s per frame.
+try:
+	from yunet_detector import maybe_create
+	yunet = maybe_create(path + "/..")
+	if yunet is not None:
+		face_detector = yunet
+except Exception:
+	pass"""
+assert old in s, "add.py template changed"
+s = s.replace(old, new)
+old2 = "\tface_locations = face_detector(gsframe, 1)"
+new2 = """\t# YuNet wants the raw color frame (CLAHE breaks it on IR frames)
+\tif getattr(face_detector, "is_color", False):
+\t\tface_locations = face_detector(frame, 1)
+\telse:
+\t\tface_locations = face_detector(gsframe, 1)"""
+assert old2 in s, "add.py detection call changed"
+s = s.replace(old2, new2)
+open(p, 'w').write(s)
+PY
+		then
+			# Patch half-applied (first replace done, second assert fired):
+			# put the pristine template back instead of leaving a broken file.
+			cp -a "$ADD_PY.bak.$TS" "$ADD_PY"
+			rm -f "$ADD_PY.bak.$TS"
+			echo ">> WARNING: add.py template changed mid-patch; restored backup, skipping YuNet enrollment patch" >&2
+		else
+			echo ">> Patched cli/add.py for YuNet detection"
+		fi
+	fi
+fi
+
+# Default per-user override file (the whole point: user-settable settings
+# like dark_threshold without touching root-owned files)
+if [ ! -f "$REAL_HOME/.config/howdy/config.ini" ]; then
+	install -d -m755 "$REAL_HOME/.config/howdy"
+	install -m644 "$REPO_DIR/howdy/user-config.example.ini" \
+		"$REAL_HOME/.config/howdy/config.ini"
+	chown -R "$REAL_USER":"$REAL_USER" "$REAL_HOME/.config/howdy"
+fi
+
+# The lock screen (omarchy-shell) runs PAM as the *user*, so Howdy's
+# resources must be readable by non-root. dlib encodings are not
+# reversible to images.
+echo ">> Loosening Howdy file permissions for user-context PAM (lock screen)..."
+chmod 755 /usr/lib/security/howdy/cli /usr/lib/security/howdy/recorders \
+	/usr/lib/security/howdy/dlib-data /usr/lib/security/howdy/models \
+	/usr/lib/security/howdy/pam-config /usr/lib/security/howdy/snapshots
+chmod 644 /usr/lib/security/howdy/config.ini /usr/lib/security/howdy/compare.py \
+	/usr/lib/security/howdy/snapshot.py \
+	/usr/lib/security/howdy/logo.png /usr/lib/security/howdy/recorders/*.py \
+	/usr/lib/security/howdy/cli/*.py 2>/dev/null || true
+chmod 644 /usr/lib/security/howdy/models/*.dat /usr/lib/security/howdy/dlib-data/*.dat 2>/dev/null || true
+chmod 1777 /usr/lib/security/howdy/snapshots
+# cli.py must stay executable: /usr/bin/howdy is a symlink to it, and a
+# non-executable target makes `sudo howdy` fail with "command not found"
+chmod 755 /usr/lib/security/howdy/cli.py
+rm -rf /usr/lib/security/howdy/__pycache__ /usr/lib/security/howdy/cli/__pycache__ \
+	/usr/lib/security/howdy/recorders/__pycache__
+
+# IR tuning: the unlit background of the GREY feed stays dark (~40% of
+# pixels at gain floor), so a moderately high threshold tolerates that
+# while still skipping genuinely unlit frames (emitter failure).
+# Snapshot the pristine config before any installer seds touch it, so the
+# backup can actually restore the pre-install configuration.
+cp -a /usr/lib/security/howdy/config.ini "/usr/lib/security/howdy/config.ini.bak.$TS"
+sed -i 's|^dark_threshold = .*|dark_threshold = 60|' /usr/lib/security/howdy/config.ini
+# dlib encodings on noisy IR frames (5-landmark predictor) have
+# intra-person distances around 0.5; the default 3.5 (0.35) can
+# never match. 7.0 still leaves impostor distances (0.75+) out.
+sed -i 's|^certainty = .*|certainty = 7.0|' /usr/lib/security/howdy/config.ini
+# Detector init (YuNet + dlib resnet import) takes a couple of seconds
+# on this CPU; give the scan room above the stock 6 s.
+sed -i 's|^timeout = .*|timeout = 10|' /usr/lib/security/howdy/config.ini
+
+echo ">> Pointing howdy at the IR camera..."
+sed -i 's|^device_path = .*|device_path = /dev/video2|' /usr/lib/security/howdy/config.ini
+
+# --------------------------------------------------------------- sudo PAM
+echo ">> Wiring Howdy into /etc/pam.d/sudo (face first, password fallback)..."
+cp -a /etc/pam.d/sudo "/etc/pam.d/sudo.bak.$TS"
+LINE='auth\t\tsufficient\tpam_python3.so /usr/lib/security/howdy/pam.py'
+if ! grep -q 'howdy/pam.py' /etc/pam.d/sudo; then
+	python3 - "$LINE" <<'PY'
+import sys
+from pathlib import Path
+line = sys.argv[1].replace('\\t', '\t')
+p = Path('/etc/pam.d/sudo')
+text = p.read_text()
+if text.startswith('#%PAM-1.0'):
+    parts = text.split('\n', 1)
+    # split() strips the delimiter, so rejoin it or the inserted line
+    # ends up concatenated with the first real directive.
+    new = parts[0] + '\n' + line + '\n' + parts[1] if len(parts) > 1 else parts[0] + '\n' + line
+else:
+    new = line + '\n' + text
+p.write_text(new)
+PY
+fi
+
+# --------------------------------------------------------------- lock screen
+echo ">> Wiring Howdy into /etc/pam.d/omarchy-lock-password (screen unlock)..."
+cp -a /etc/pam.d/omarchy-lock-password "/etc/pam.d/omarchy-lock-password.bak.$TS"
+LOCK_LINE='auth       sufficient                  pam_python3.so /usr/lib/security/howdy/pam.py'
+if ! grep -q 'howdy/pam.py' /etc/pam.d/omarchy-lock-password; then
+	python3 - "$LOCK_LINE" <<'PY'
+import sys
+from pathlib import Path
+line = sys.argv[1].replace('\\t', '\t')
+p = Path('/etc/pam.d/omarchy-lock-password')
+text = p.read_text()
+if text.startswith('#%PAM-1.0'):
+    parts = text.split('\n', 1)
+    # split() strips the delimiter, so rejoin it or the inserted line
+    # ends up concatenated with the first real directive.
+    new = parts[0] + '\n' + line + '\n' + parts[1] if len(parts) > 1 else parts[0] + '\n' + line
+else:
+    new = line + '\n' + text
+p.write_text(new)
+PY
+fi
+
+cat <<'EOF'
+
+======================================================================
+Installed. Next steps:
+
+  1. Enroll your face - do NOT use plain `sudo howdy add` (the PAM
+     sudo stack turns the emitter off before the CLI can capture):
+         sudo howdy-enroll        # repeat 2-3x, varied distance
+
+  2. Test:
+         sudo -k && sudo -v
+         Lock the screen (omarchy system lock) and unlock with your face.
+
+  3. Verify the emitter end-to-end anytime:
+         sudo scripts/camera-test.sh ir   (from this repo)
+
+  4. Recovery (if anything breaks, as root):
+         cp -a /etc/pam.d/sudo.bak.* /etc/pam.d/sudo   # newest backup
+         cp -a /etc/pam.d/omarchy-lock-password.bak.* /etc/pam.d/omarchy-lock-password
+
+The camera streams only for the duration of each face check and the
+emitter is extinguished right after - nothing runs in the background.
+======================================================================
+EOF
