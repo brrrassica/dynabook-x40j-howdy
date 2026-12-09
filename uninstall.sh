@@ -32,24 +32,23 @@ BAK=$(ls -1t /etc/pam.d/omarchy-lock-password.bak.* 2>/dev/null | head -1 || tru
 [ -n "$BAK" ] && cp -a "$BAK" /etc/pam.d/omarchy-lock-password && echo "   restored $BAK"
 
 echo ">> Restoring howdy config.ini from newest backup..."
-BAK=$(ls -1t /usr/lib/security/howdy/config.ini.bak.* 2>/dev/null | head -1 || true)
-[ -n "$BAK" ] && cp -a "$BAK" /usr/lib/security/howdy/config.ini && echo "   restored $BAK"
+BAK=$(ls -1t /etc/howdy/config.ini.bak.* 2>/dev/null | head -1 || true)
+[ -n "$BAK" ] && cp -a "$BAK" /etc/howdy/config.ini && echo "   restored $BAK"
 
-echo ">> Restoring packaged pam.py (python2 original) if a backup exists..."
-BAK=$(ls -1t /usr/lib/security/howdy/pam.py.bak.* 2>/dev/null | head -1 || true)
-[ -n "$BAK" ] && cp -a "$BAK" /usr/lib/security/howdy/pam.py && echo "   restored $BAK"
+echo ">> Removing our Python PAM module (howdy 3's native pam_howdy.so stays)..."
+rm -rf /usr/lib/security/howdy
 
 echo ">> Restoring packaged compare.py if a backup exists..."
-BAK=$(ls -1t /usr/lib/security/howdy/compare.py.bak.* 2>/dev/null | head -1 || true)
-[ -n "$BAK" ] && cp -a "$BAK" /usr/lib/security/howdy/compare.py && echo "   restored $BAK"
+BAK=$(ls -1t /usr/lib/howdy/compare.py.bak.* 2>/dev/null | head -1 || true)
+[ -n "$BAK" ] && cp -a "$BAK" /usr/lib/howdy/compare.py && echo "   restored $BAK"
 
 echo ">> Restoring packaged cli/add.py if a backup exists..."
-BAK=$(ls -1t /usr/lib/security/howdy/cli/add.py.bak.* 2>/dev/null | head -1 || true)
-[ -n "$BAK" ] && cp -a "$BAK" /usr/lib/security/howdy/cli/add.py && echo "   restored $BAK"
+BAK=$(ls -1t /usr/lib/howdy/cli/add.py.bak.* 2>/dev/null | head -1 || true)
+[ -n "$BAK" ] && cp -a "$BAK" /usr/lib/howdy/cli/add.py && echo "   restored $BAK"
 
 echo ">> Removing installed YuNet detector and model..."
-rm -f /usr/lib/security/howdy/yunet_detector.py
-rm -f /usr/lib/security/howdy/dlib-data/yunet.onnx
+rm -f /usr/lib/howdy/yunet_detector.py
+rm -f /usr/share/dlib-data/yunet.onnx
 
 echo "Done. howdy/pam-python/python-dlib/python-opencv packages remain installed; remove with:"
 echo "  omarchy pkg drop howdy python-dlib pam-python-git python-opencv"

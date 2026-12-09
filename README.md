@@ -60,7 +60,7 @@ dark_threshold = 60   # % of fully-black pixels a frame may have
 # timeout = 10        # seconds to scan before password fallback
 ```
 
-System-wide settings remain in `/usr/lib/security/howdy/config.ini`
+System-wide settings remain in `/etc/howdy/config.ini`
 (`sudo howdy config`). Useful:
 
 ```bash

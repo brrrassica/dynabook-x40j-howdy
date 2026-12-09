@@ -1,22 +1,29 @@
-# /lib/security/howdy/pam.py - Python 3 port of the packaged (Python 2)
-# howdy 2.6.1 PAM interface, extended for the Dynabook PORTEGE X40-J IR
-# camera: the 940 nm flood emitter only strobes once the host selects
-# face-authentication mode (MSXU control, see research/README.md), so the
-# root helper (`howdy-camera-ir-setup.sh on`) sets the mode - capture
-# verified, with a rebind fallback - just before the face check, and
-# returns the camera to plain-stream mode (`off`) right after. The
-# emitter hardware only fires while the camera streams, so nothing is
-# visible between auths regardless of mode.
+# /lib/security/howdy/pam.py - Python 3 PAM interface for Howdy,
+# extended for the Dynabook PORTEGE X40-J IR camera.
+#
+# howdy 3.x ships a native PAM module (pam_howdy.so) that spawns
+# compare.py; this file replaces that entry point (loaded via
+# pam_python3.so) because the emitter lifecycle has to wrap the whole
+# face check: the 940 nm flood emitter only strobes once the host
+# selects face-authentication mode (MSXU control, see
+# research/README.md), so the root helper
+# (`howdy-camera-ir-setup.sh on`) sets the mode - capture verified,
+# with a rebind fallback - just before the face check, and returns the
+# camera to plain-stream mode (`off`) right after. The emitter
+# hardware only fires while the camera streams, so nothing is visible
+# between auths regardless of mode.
 # The camera itself is a plain UVC GREY device (/dev/video2) that Howdy
 # reads directly - no loopback bridge needed (unlike surface-howdy) -
 # and it only streams while compare.py holds it open, so the camera is
 # active only during actual authentication either way.
 #
+# howdy 3.x layout (Arch/AUR package):
+#  * config:   /etc/howdy/config.ini (paths.py)
+#  * compare:  /usr/lib/howdy/compare.py
+#
 # NOTES:
 #  * `pamh` is provided by pam-python as an argument to each pam_sm_*
 #    function; do NOT import it at module level.
-#  * howdy 2.6.1 does not ship a `utils` package - read the config with
-#    configparser directly.
 #  * `__file__` is unreliable inside pam-python, so the howdy directory
 #    is hardcoded below (matches the Arch/AUR package layout).
 #
@@ -31,12 +38,13 @@ import pwd
 
 import configparser
 
-HOWDY_DIR = '/usr/lib/security/howdy'
+HOWDY_DIR = '/usr/lib/howdy'
+SYSTEM_CONFIG = '/etc/howdy/config.ini'
 HELPER = '/usr/local/bin/howdy-camera-ir-setup.sh'
 
 # Read config from disk (__file__ is unreliable inside pam-python)
 config = configparser.ConfigParser()
-config.read(HOWDY_DIR + "/config.ini")
+config.read(SYSTEM_CONFIG)
 
 
 def _helper(action):

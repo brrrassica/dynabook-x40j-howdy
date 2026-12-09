@@ -89,40 +89,106 @@ if ! /usr/local/bin/howdy-camera-ir-setup.sh probe; then
 fi
 
 # --------------------------------------------------------- howdy pam module
-echo ">> Installing Python-3 PAM module (backup of previous version kept)..."
-cp -a /usr/lib/security/howdy/pam.py "/usr/lib/security/howdy/pam.py.bak.$TS"
-install -m644 "$REPO_DIR/howdy/pam.py" /usr/lib/security/howdy/pam.py
+# howdy 3.x ships a native PAM module (pam_howdy.so) that spawns
+# compare.py; the Python parts live in /usr/lib/howdy. We bypass the
+# native module and keep the Python PAM interface (pam.py loaded via
+# pam_python3.so) because the IR emitter lifecycle has to wrap the whole
+# face check (see research/README.md). pam.py also sets HOWDY_USER_CONFIG
+# so each user can tune dark_threshold/certainty/timeout without root.
+echo ">> Installing Python-3 PAM module..."
+install -Dm644 "$REPO_DIR/howdy/pam.py" /usr/lib/security/howdy/pam.py
 
-# compare.py: add support for a per-user override config (HOWDY_USER_CONFIG)
-cp -a /usr/lib/security/howdy/compare.py "/usr/lib/security/howdy/compare.py.bak.$TS"
-install -m644 "$REPO_DIR/howdy/compare.py" /usr/lib/security/howdy/compare.py
+# Patch howdy's compare.py: per-user override config (HOWDY_USER_CONFIG)
+# plus the YuNet face detector. Inline patch with template assertions so
+# a howdy update that changed the file is reported instead of corrupting it.
+echo ">> Patching /usr/lib/howdy/compare.py (per-user config + YuNet)..."
+COMPARE_PY=/usr/lib/howdy/compare.py
+if ! grep -q HOWDY_USER_CONFIG "$COMPARE_PY"; then
+	cp -a "$COMPARE_PY" "$COMPARE_PY.bak.$TS"
+	if ! python3 - "$COMPARE_PY" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = """# Read config from disk
+config = configparser.ConfigParser()
+config.read(paths_factory.config_file_path())"""
+new = old + """
+
+# Dynabook X40-J: per-user override config. The PAM layer sets
+# HOWDY_USER_CONFIG to ~/.config/howdy/config.ini; later read()
+# calls take precedence, so user settings override the system ones.
+_ucfg = os.environ.get("HOWDY_USER_CONFIG")
+if _ucfg:
+	config.read(_ucfg)"""
+assert old in s, "compare.py: config template changed"
+s = s.replace(old, new)
+old2 = """	# Use the CNN detector if enabled
+	if use_cnn:
+		face_detector = dlib.cnn_face_detection_model_v1(paths_factory.mmod_human_face_detector_path())
+	else:
+		face_detector = dlib.get_frontal_face_detector()"""
+new2 = old2 + """
+
+	# Prefer the fast YuNet (OpenCV DNN) detector when available: dlib
+	# HOG never fires on IR frames and the CNN takes 20+ s per frame.
+	try:
+		from yunet_detector import maybe_create
+		yunet = maybe_create(os.path.dirname(paths_factory.dlib_data_dir_path()))
+		if yunet is not None:
+			face_detector = yunet
+	except Exception:
+		pass"""
+assert old2 in s, "compare.py: detector template changed"
+s = s.replace(old2, new2)
+old3 = """	# Get all faces from that frame as encodings
+	# Upsamples 1 time
+	face_locations = face_detector(gsframe, 1)"""
+new3 = """	# Get all faces from that frame as encodings
+	# Upsamples 1 time
+	# YuNet wants the raw color frame (CLAHE breaks it on IR frames)
+	if getattr(face_detector, "is_color", False):
+		face_locations = face_detector(frame, 1)
+	else:
+		face_locations = face_detector(gsframe, 1)"""
+assert old3 in s, "compare.py: detection call changed"
+s = s.replace(old3, new3)
+open(p, 'w').write(s)
+PY
+	then
+		# Patch half-applied (an assert fired): restore the pristine file
+		# instead of leaving a broken compare.py behind.
+		cp -a "$COMPARE_PY.bak.$TS" "$COMPARE_PY"
+		echo ">> WARNING: compare.py template changed; restored backup, skipping patch" >&2
+	else
+		echo ">> Patched compare.py"
+	fi
+fi
 
 # YuNet face detector (fast DNN, works on IR frames where dlib fails)
-install -m644 "$REPO_DIR/howdy/yunet_detector.py" /usr/lib/security/howdy/yunet_detector.py
-if [ ! -f /usr/lib/security/howdy/dlib-data/yunet.onnx ]; then
+install -m644 "$REPO_DIR/howdy/yunet_detector.py" /usr/lib/howdy/yunet_detector.py
+if [ ! -f /usr/share/dlib-data/yunet.onnx ]; then
 	# Download to a temp file and move into place only on success: a failed
 	# curl must not leave a truncated model that blocks re-download.
-	YUNET_TMP=$(mktemp /usr/lib/security/howdy/dlib-data/.yunet.XXXXXX)
+	YUNET_TMP=$(mktemp /usr/share/dlib-data/.yunet.XXXXXX)
 	if curl -fsSL "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx" \
 		-o "$YUNET_TMP" \
-		&& mv "$YUNET_TMP" /usr/lib/security/howdy/dlib-data/yunet.onnx \
-		&& chmod 644 /usr/lib/security/howdy/dlib-data/yunet.onnx; then
+		&& mv "$YUNET_TMP" /usr/share/dlib-data/yunet.onnx \
+		&& chmod 644 /usr/share/dlib-data/yunet.onnx; then
 		echo ">> Downloaded YuNet face detector model"
 	else
 		rm -f "$YUNET_TMP"
 		echo ">> WARNING: could not download yunet.onnx; falling back to dlib detectors" >&2
 	fi
 fi
-chmod 644 /usr/lib/security/howdy/dlib-data/yunet.onnx 2>/dev/null || true
 
 # cli/add.py: same YuNet preference for enrollment (file not vendored, patch inline)
-ADD_PY=/usr/lib/security/howdy/cli/add.py
+ADD_PY=/usr/lib/howdy/cli/add.py
 if [ -f "$ADD_PY" ] && ! grep -q yunet_detector "$ADD_PY"; then
 	# Pre-validate the template before touching anything: a Howdy update that
 	# changed add.py must not abort the whole install (set -e) after pam.py,
-	# compare.py, yunet_detector.py, bridge and sudoers were already installed.
+	# yunet_detector.py, bridge and sudoers were already installed.
 	if ! grep -qF 'use_cnn = config.getboolean("core", "use_cnn", fallback=False)' "$ADD_PY" \
-		|| ! grep -qF 'face_locations = face_detector(gsframe, 1)' "$ADD_PY"; then
+		|| ! grep -qF 'face_detector = dlib.get_frontal_face_detector()' "$ADD_PY"; then
 		echo ">> WARNING: add.py template changed; skipping YuNet enrollment patch" >&2
 	else
 	cp -a "$ADD_PY" "$ADD_PY.bak.$TS"
@@ -132,7 +198,7 @@ p = sys.argv[1]
 s = open(p).read()
 old = """use_cnn = config.getboolean("core", "use_cnn", fallback=False)
 if use_cnn:
-	face_detector = dlib.cnn_face_detection_model_v1(path + "/../dlib-data/mmod_human_face_detector.dat")
+	face_detector = dlib.cnn_face_detection_model_v1(paths_factory.mmod_human_face_detector_path())
 else:
 	face_detector = dlib.get_frontal_face_detector()"""
 new = old + """
@@ -141,19 +207,21 @@ new = old + """
 # never fires on IR frames and the CNN takes 20+ s per frame.
 try:
 	from yunet_detector import maybe_create
-	yunet = maybe_create(path + "/..")
+	yunet = maybe_create(os.path.dirname(paths_factory.dlib_data_dir_path()))
 	if yunet is not None:
 		face_detector = yunet
 except Exception:
 	pass"""
 assert old in s, "add.py template changed"
 s = s.replace(old, new)
-old2 = "\tface_locations = face_detector(gsframe, 1)"
-new2 = """\t# YuNet wants the raw color frame (CLAHE breaks it on IR frames)
-\tif getattr(face_detector, "is_color", False):
-\t\tface_locations = face_detector(frame, 1)
-\telse:
-\t\tface_locations = face_detector(gsframe, 1)"""
+old2 = """	# Get all faces from that frame as encodings
+	face_locations = face_detector(gsframe, 1)"""
+new2 = """	# Get all faces from that frame as encodings
+	# YuNet wants the raw color frame (CLAHE breaks it on IR frames)
+	if getattr(face_detector, "is_color", False):
+		face_locations = face_detector(frame, 1)
+	else:
+		face_locations = face_detector(gsframe, 1)"""
 assert old2 in s, "add.py detection call changed"
 s = s.replace(old2, new2)
 open(p, 'w').write(s)
@@ -183,43 +251,45 @@ fi
 # resources must be readable by non-root. dlib encodings are not
 # reversible to images.
 echo ">> Loosening Howdy file permissions for user-context PAM (lock screen)..."
-chmod 755 /usr/lib/security/howdy/cli /usr/lib/security/howdy/recorders \
-	/usr/lib/security/howdy/dlib-data /usr/lib/security/howdy/models \
-	/usr/lib/security/howdy/pam-config /usr/lib/security/howdy/snapshots
-chmod 644 /usr/lib/security/howdy/config.ini /usr/lib/security/howdy/compare.py \
-	/usr/lib/security/howdy/snapshot.py \
-	/usr/lib/security/howdy/logo.png /usr/lib/security/howdy/recorders/*.py \
-	/usr/lib/security/howdy/cli/*.py 2>/dev/null || true
-chmod 644 /usr/lib/security/howdy/models/*.dat /usr/lib/security/howdy/dlib-data/*.dat 2>/dev/null || true
-chmod 1777 /usr/lib/security/howdy/snapshots
+install -d -m755 /etc/howdy/models
+chmod 755 /usr/lib/howdy /usr/lib/howdy/cli /usr/lib/howdy/recorders \
+	/usr/share/dlib-data /etc/howdy/models
+chmod 644 /etc/howdy/config.ini /usr/lib/howdy/*.py \
+	/usr/lib/howdy/recorders/*.py /usr/lib/howdy/cli/*.py 2>/dev/null || true
+chmod 644 /etc/howdy/models/*.dat /usr/share/dlib-data/*.dat 2>/dev/null || true
 # cli.py must stay executable: /usr/bin/howdy is a symlink to it, and a
 # non-executable target makes `sudo howdy` fail with "command not found"
-chmod 755 /usr/lib/security/howdy/cli.py
-rm -rf /usr/lib/security/howdy/__pycache__ /usr/lib/security/howdy/cli/__pycache__ \
-	/usr/lib/security/howdy/recorders/__pycache__
+chmod 755 /usr/lib/howdy/cli.py
+rm -rf /usr/lib/howdy/__pycache__ /usr/lib/howdy/cli/__pycache__ \
+	/usr/lib/howdy/recorders/__pycache__
 
 # IR tuning: compare.py counts the percentage of fully-black pixels per
 # frame; the strobe's lit frames are mostly above the ~16/255 ambient
 # floor, so the stock 50 is a reasonable start. Fine-tune after enrollment
 # with `sudo howdy test` if frames get skipped as "too dark".
 # Snapshot the pristine config before any installer seds touch it, so the
-# backup can actually restore the pre-install configuration.
-cp -a /usr/lib/security/howdy/config.ini "/usr/lib/security/howdy/config.ini.bak.$TS"
-sed -i 's|^dark_threshold = .*|dark_threshold = 60|' /usr/lib/security/howdy/config.ini
+# backup can actually restore the pre-install configuration. Keep the
+# FIRST backup only: re-runs (the documented path after Omarchy updates)
+# must not overwrite the pristine snapshot with an already-seded config.
+ls /etc/howdy/config.ini.bak.* >/dev/null 2>&1 \
+	|| cp -a /etc/howdy/config.ini "/etc/howdy/config.ini.bak.$TS"
+sed -i 's|^dark_threshold = .*|dark_threshold = 60|' /etc/howdy/config.ini
 # dlib encodings on noisy IR frames (5-landmark predictor) have
 # intra-person distances around 0.5; the default 3.5 (0.35) can
 # never match. 7.0 still leaves impostor distances (0.75+) out.
-sed -i 's|^certainty = .*|certainty = 7.0|' /usr/lib/security/howdy/config.ini
+sed -i 's|^certainty = .*|certainty = 7.0|' /etc/howdy/config.ini
 # Detector init (YuNet + dlib resnet import) takes a couple of seconds
-# on this CPU; give the scan room above the stock 6 s.
-sed -i 's|^timeout = .*|timeout = 10|' /usr/lib/security/howdy/config.ini
+# on this CPU; give the scan room above the stock 4 s.
+sed -i 's|^timeout = .*|timeout = 10|' /etc/howdy/config.ini
 
 echo ">> Pointing howdy at the IR camera..."
-sed -i 's|^device_path = .*|device_path = /dev/video2|' /usr/lib/security/howdy/config.ini
+sed -i 's|^device_path = .*|device_path = /dev/video2|' /etc/howdy/config.ini
 
 # --------------------------------------------------------------- sudo PAM
+# Keep the FIRST backup only: re-runs must not overwrite the
+# pristine pre-howdy file with the already-wired one.
 echo ">> Wiring Howdy into /etc/pam.d/sudo (face first, password fallback)..."
-cp -a /etc/pam.d/sudo "/etc/pam.d/sudo.bak.$TS"
+ls /etc/pam.d/sudo.bak.* >/dev/null 2>&1 || cp -a /etc/pam.d/sudo "/etc/pam.d/sudo.bak.$TS"
 LINE='auth\t\tsufficient\tpam_python3.so /usr/lib/security/howdy/pam.py'
 if ! grep -q 'howdy/pam.py' /etc/pam.d/sudo; then
 	python3 - "$LINE" <<'PY'
@@ -241,7 +311,8 @@ fi
 
 # --------------------------------------------------------------- lock screen
 echo ">> Wiring Howdy into /etc/pam.d/omarchy-lock-password (screen unlock)..."
-cp -a /etc/pam.d/omarchy-lock-password "/etc/pam.d/omarchy-lock-password.bak.$TS"
+ls /etc/pam.d/omarchy-lock-password.bak.* >/dev/null 2>&1 \
+	|| cp -a /etc/pam.d/omarchy-lock-password "/etc/pam.d/omarchy-lock-password.bak.$TS"
 LOCK_LINE='auth       sufficient                  pam_python3.so /usr/lib/security/howdy/pam.py'
 if ! grep -q 'howdy/pam.py' /etc/pam.d/omarchy-lock-password; then
 	python3 - "$LOCK_LINE" <<'PY'
