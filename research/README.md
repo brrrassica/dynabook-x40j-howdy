@@ -60,84 +60,79 @@ three extension units:
 |---|---|---|
 | 11 | `{45b5da73-23c1-4a3d-a368-610f078c4397}` | none |
 | 10 | `{1229a78c-47b4-4094-b0ce-db07386fb938}` (same GUID as the RGB camera's unit 4) | control 5 (get+set), control 6 (get-only) |
-| **14 (0x0e)** | `{0f3f95dc-2632-4c4e-92c9-a04782f43bc8}` | **control 3 (SET-only)**, control 5 (get-only) |
+| **14 (0x0e)** | `{0f3f95dc-2632-4c4e-92c9-a04782f43bc8}` | declared: control 3 (SET-only), control 5 (get-only); **selector 6 works although undeclared** |
 
-The set-only control 3 on unit 14 is the prime suspect for the emitter
-toggle: "set-only" strongly suggests it is a write-only firmware
-command (illumination on/off), which cannot be meaningfully *read*.
+Unit 14's GUID is Microsoft's **camera extension unit** ("IR Microsoft
+Extended Controls Unit" in the iFunction string) — the same XU Windows
+Hello drives, documented in "Microsoft Extensions to USB Video Class
+1.5" (`MS_CAMERA_CONTROL_XU`). Unit 14 also declares an input-terminal
+style ROI control (CT-22) on terminal 9, which uvcvideo initializes
+successfully — proof that interface 2 answers class requests in
+principle.
 
-### 2.2 Tool landscape
+### 2.2 The routes that fail (measured, with kernel-source explanation)
 
-1. **`chicony-ir-toggle`** (PetePriority, MIT, ~60 lines C):
-   sends a single `UVCIOC_CTRL_QUERY` (unit `0x0e`, selector `0x0e`,
-   2-byte payload `02 19` = on / `00 00` = off) on `/dev/video2`.
-   Confirmed devices are Lenovo T490s / X1 Yoga gen4 / Yoga S740.
-   **Caveat for this laptop:** its hardcoded selector `0x0e` does not
-   match the descriptor above (unit 14's only settable control is
-   selector 3). Vendored as `emitter/chicony-ir-toggle.c` for
-   reference; likely a no-op here (unit exists, control doesn't).
-   - The `UVCIOC_CTRL_QUERY` route additionally needs the control
-     *mapped* in uvcvideo first (`UVCIOC_CTRL_ADD`, root-only, sticky —
-     a wrong size guess wedges the mapping until the module reloads).
-     Verified live: as the desktop user the query returns **ENOENT**
-     ("control not mapped").
+1. **`chicony-ir-toggle`** (PetePriority, MIT): hardcoded selector
+   `0x0e` does not exist on this camera. Vendored as
+   `emitter/chicony-ir-toggle.c` for reference only.
+2. **Raw usbfs** (`USBDEVFS_CONTROL`, `emitter/ir-toggle-usb.c`):
+   while `uvcvideo` claims interface 2, the kernel refuses class
+   requests aimed at it with **EBUSY** (`check_ctrlrecip`); after a
+   sysfs unbind, the firmware **STALLs (EPIPE)** `GET_INFO`/`GET_LEN`/
+   `SET_CUR` on every descriptor-declared selector (unit 14 sel 3/5,
+   unit 10 sel 1/2) at every length 1–32. Dead end on this firmware.
+3. **`UVCIOC_CTRL_QUERY` on the declared selectors**: fails with
+   **ENOENT** even as root. Kernel mechanism (checked against
+   torvalds/master `uvc_ctrl.c`): `uvc_xu_ctrl_query` runs delayed XU
+   init via `uvc_ctrl_fill_xu_info`, which issues `GET_LEN` +
+   `GET_INFO`; on this firmware those stall, the init fails, and the
+   error is masked as ENOENT. `UVCIOC_CTRL_MAP` (deprecated `_IOWR
+   'u' 0x20` on this kernel) dies the same way. So *declared* XU
+   controls are structurally unreachable through uvcvideo here.
+4. **`linux-enable-ir-emitter`** (EmixamPP): its brute-force strategy
+   would cover selector 6 in principle, but the targeted tool below
+   makes it unnecessary on this machine.
 
-2. **`linux-enable-ir-emitter`** (EmixamPP, MIT, actively maintained,
-   AUR package): the general solution. It brute-force-explores every
-   UVC control (unit × selector × byte values) while a stream analyzer
-   auto-detects when frames light up, then saves the working control to
-   `~/.config/linux-enable-ir-emitter.toml` and offers:
-   - `linux-enable-ir-emitter run` — apply the saved control
-   - `setup-howdy` — wires itself before Howdy in all PAM files
-   This is the **documented fallback** if our targeted probe fails.
-   It warns that firmware corruption is possible while writing random
-   control values (hence its interactive confirmations).
+### 2.3 The solution: MSXU face-authentication mode (selector 6)
 
-3. **Our targeted probe** (`emitter/ir-toggle-usb.c` +
-   `scripts/camera-test.sh emitter-probe`, this repo): a deterministic,
-   no-dependency middle path. It sends raw UVC class requests
-   (GET_LEN / GET_INFO / SET_CUR) **through usbfs**
-   (`USBDEVFS_CONTROL`) directly to the composite device — bypassing
-   the uvcvideo mapping problem entirely — but only touches controls
-   that the descriptor actually declares settable, in descriptor order,
-   with a small payload set (chicony magic `02 19` first). Each
-   attempt is validated the same way linux-enable-ir-emitter does it:
-   capture GREY frames and measure brightness; a lit scene is >100/255,
-   the unlit baseline is a flat 16. The winning control is saved to
-   `/etc/howdy-camera-ir-emitter.conf` and reused for fast on/off.
+Selector 6 is **absent from bmControls** — the kernel never tries to
+initialize it, so `UVCIOC_CTRL_QUERY` reaches the firmware directly
+and works (root required):
 
-   Raw usbfs works while uvcvideo holds the interface (control
-   transfers do not conflict with a claimed interface), requires only
-   root, and leaves no sticky driver state behind.
-
-### 2.3 Candidate control/payload matrix (what the probe tests)
-
-- unit 14, selector 3 (set-only): payloads `0219`, `0101`, `0100`,
-  `0200`, `0001` (zero-padded to GET_LEN size)
-- unit 10, selector 5 (get+set): same payloads
-- skipped: get-only selectors (14/5, 10/6) and the control-less unit 11
-- "off" = zero payload of the same size on the discovered control
-
-Discovery result is cached in `/etc/howdy-camera-ir-emitter.conf`
-(UNIT / SELECTOR / PAYLOAD_ON); delete the file to re-probe, or run
-`sudo howdy-camera-ir-setup.sh probe` / `sudo scripts/camera-test.sh
-emitter-probe`.
-
-**Status: discovery not yet executed on this machine** — the USB class
-requests are root-only and need one interactive `sudo` run:
-
-```bash
-sudo ./scripts/camera-test.sh emitter-probe   # one-time (~30 s)
-sudo ./scripts/camera-test.sh ir              # end-to-end on/off proof
+```
+unit 14, selector 6, 9 bytes:  01 03 <mode> 00 00 00 00 00 00
+  byte 0: version (1)
+  byte 1: supported modes bitmask (0x03 = plain IR + authentication)
+  byte 2: current mode: 1 = plain IR stream, 2 = authentication
 ```
 
-If that fails, the fallback is:
-```bash
-omarchy pkg aur add linux-enable-ir-emitter   # or the release tarball
-sudo linux-enable-ir-emitter configure        # interactive
-# then either use its `run` inside howdy-camera-ir-setup.sh, or skip our
-# helper and let `sudo linux-enable-ir-emitter setup-howdy` wire PAM.
-```
+This matches the reference implementations: OpenHello
+(`openhelloproject/openhello`, `src/openhello/backends/face/ir/msxu.py`
+— selector 6, 9 bytes, mode 2 = authentication) and the Microsoft XU
+spec. **The IR flood emitter strobes only in (or after) mode 2.**
+Linux never selects it, which is why the stream was flat ambient IR.
+
+- `emitter/msxu-faceauth.c` implements get/set/on/off via
+  `UVCIOC_CTRL_QUERY` on `/dev/video2`.
+- Strobe pattern (LED-confirmed by watching the camera's dim red LED
+  during on/off capture bursts): lit and dark frames alternate —
+  dark ~18/255 (floor 16), lit ~38–46/255 with peaks at 235
+  (~2.2:1). That is exactly the Windows Hello alternating pattern
+  OpenHello documents. A truly unlit stream is flat ~16–18.
+- The strobing state survives USB autosuspend (`power/control=auto`,
+  2000 ms delay) and uvcvideo unbind/rebind cycles.
+- Quirk: once strobing has been engaged, byte 2 does not reliably
+  gate it any more (mode read back as 1 while the stream still
+  strobed). The practical contract is therefore "verify by capture",
+  which is what the root helper does — including a fallback that
+  unbinds the IR VC interface (`3-6:1.2`), re-applies the mode while
+  the interface is unowned, and rebinds (verified to restore strobing).
+- What booted the camera into the original flat-dark state is
+  unknown (it was dark before any successful SET); the capture-verify
+  + rebind fallback covers that state regardless of cause.
+
+Validation metric: `scripts/ir-frame-check.py` — brightest-frame mean
+> 25 (lit frames measure 33+, the dark floor is ≤ 18).
 
 ## 3. How the final auth pipeline works (this repo)
 
@@ -149,7 +144,7 @@ sudo linux-enable-ir-emitter configure        # interactive
                                        │ on:  sudo -n howdy-camera-ir-setup.sh on
                                        │      (NOPASSWD rule, one script only)
                                        ▼
-                              IR flood emitter lit (unit 14/10 XU control)
+                              MSXU face-auth mode (unit 14 sel 6) + capture-verified strobe
                                        │
                                        ▼
 ┌──────────────┐  plain UVC   ┌──────────────┐  OpenCV   ┌────────────┐
@@ -158,7 +153,7 @@ sudo linux-enable-ir-emitter configure        # interactive
 │  Authentic"  │  640x360@15  │              │  dlib     └─────┬──────┘
 └──────────────┘              └──────────────┘                 │
                                        ▲                       │ match?
-                                       │ off: emitter dark again ◀─┘
+                                       │ strobing lit/dark frames ◀┘
 ```
 
 - No loopback device: `device_path = /dev/video2` in Howdy config.
@@ -175,8 +170,8 @@ sudo linux-enable-ir-emitter configure        # interactive
 |---|---|
 | ov7251 CSI-2 sensor, IPU3 raw path (`media-ctl`, Y10→GREY unpack) | plain UVC GREY device |
 | v4l2loopback + ffmpeg + FIFO pipeline, user systemd unit | none — Howdy reads the device directly |
-| patched ov7251 kernel module (STROBE pad) | none — vendor XU control via usbfs |
-| root helper enables media graph + strobe | root helper toggles the emitter control |
+| patched ov7251 kernel module (STROBE pad) | none — MSXU face-auth control (uvcvideo ioctl) |
+| root helper enables media graph + strobe | root helper sets MSXU mode + capture-verify |
 | warm-up ~3 s per auth | warm-up ~0.5 s per auth |
 | kernel patches to rebuild after every kernel update | none |
 
@@ -186,6 +181,12 @@ lock-screen wiring, uninstall restore) is carried over as-is.
 
 ## 5. Resources
 
+- OpenHello reference implementation (MSXU selector 6, mode 2):
+  https://github.com/openhelloproject/openhello —
+  `src/openhello/backends/face/ir/msxu.py`, `docs/HARDWARE.md`
+- Microsoft spec: "Microsoft Extensions to USB Video Class 1.5"
+  (MS_CAMERA_CONTROL_XU, GUID 0f3f95dc-…)
+  https://learn.microsoft.com/en-us/windows-hardware/drivers/stream/uvc-extensions-1-5
 - Vendor tool: https://github.com/PetePriority/chicony-ir-toggle (MIT)
 - General tool: https://github.com/EmixamPP/linux-enable-ir-emitter (MIT)
 - Background thread: https://github.com/boltgolt/howdy/issues/269
