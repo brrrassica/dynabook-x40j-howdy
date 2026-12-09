@@ -1,0 +1,93 @@
+# dynabook-x40j-howdy
+
+Passwordless `sudo` — and lock-screen unlock — via **facial recognition**
+on the Dynabook PORTEGE X40-J, using its built-in Windows Hello IR
+camera, on Omarchy/Arch.
+
+- Look at the screen, run `sudo`, and you're in. No password prompt.
+- The IR camera + flood emitter run **only during the check** — nothing
+  streams, lights or runs in the background between authentications.
+- **Password fallback is always preserved.** If the face check fails,
+  times out or the camera is unavailable, you get the normal password
+  prompt. The PAM line is `sufficient`: removing or reordering it can
+  never lock you out. Backups of every modified file are kept.
+- The RGB camera stays fully free for video calls etc. — authentication
+  only ever touches the IR node (`/dev/video2`).
+
+## Requirements
+
+- Omarchy/Arch (uses the `omarchy` AUR helper)
+- AUR: `howdy`, `pam-python-git`, `python-dlib` (installed for you)
+- repo packages: `python-opencv`, `v4l-utils`, `gcc` (installed for you)
+- no v4l2loopback, no ffmpeg, no kernel patches
+
+## Install
+
+```bash
+git clone https://github.com/brrrassica/dynabook-x40j-howdy.git
+cd dynabook-x40j-howdy
+sudo ./install.sh
+sudo howdy-enroll          # look at the camera; repeat 2–3x, vary distance
+sudo -k && sudo -v         # test it: your face should unlock sudo
+```
+
+`install.sh` does the rest: installs the packages, wires PAM for sudo +
+the Omarchy lock screen, points Howdy at the IR camera, verifies the IR
+emitter strobing (with an automatic recovery if the camera booted into
+its dark state), and keeps a backup of every file it touches.
+
+`howdy-enroll` is a wrapper around `sudo howdy add` — use it instead of
+plain `howdy add` (plain enrollment races with the emitter lifecycle
+and captures black frames).
+
+## Everyday use
+
+Nothing to do. `sudo` just works while your face is visible; repeat
+`sudo` calls within the 5-minute timestamp window don't even touch the
+camera. The Omarchy lock screen (system → lock) also offers the face
+check before falling back to the password.
+
+## Tuning
+
+**Per-user settings** live in `~/.config/howdy/config.ini` — no root
+needed; they apply to *your* face checks only (sudo + lock screen). The
+installer drops a starter file:
+
+```ini
+[video]
+dark_threshold = 60   # % of fully-black pixels a frame may have
+# certainty = 7.0     # matching strictness (lower = stricter)
+# timeout = 10        # seconds to scan before password fallback
+```
+
+System-wide settings remain in `/usr/lib/security/howdy/config.ini`
+(`sudo howdy config`). Useful:
+
+```bash
+sudo howdy-enroll       # add another model (different distance/light)
+sudo howdy test         # live preview window — use this to tune
+sudo howdy list         # enrolled models
+journalctl -t "[HOWDY]" # auth log
+```
+
+## Troubleshooting
+
+- **Face check never starts / password asked instantly** — is the PAM
+  line present? `grep howdy /etc/pam.d/sudo`. If an Omarchy update
+  rewrote the PAM file, re-run `sudo ./install.sh`.
+- **Check runs but always fails** — verify the emitter and see a live
+  preview:
+  ```bash
+  sudo scripts/camera-test.sh probe    # MSXU state + capture check
+  sudo scripts/camera-test.sh ir       # strobe proof, saves a PNG
+  sudo howdy test                      # what Howdy actually sees
+  ```
+  Then re-enroll if the preview looks dark (`sudo howdy-enroll`).
+- **Locked out of testing / want to undo just PAM** — restore a backup:
+  ```bash
+  sudo cp -a /etc/pam.d/sudo.bak.* /etc/pam.d/sudo
+  ```
+- **Full uninstall**:
+  ```bash
+  sudo ./uninstall.sh    # restores all backups, removes helper + configs
+  ```
