@@ -11,6 +11,10 @@ camera, on Omarchy/Arch.
   times out or the camera is unavailable, you get the normal password
   prompt. The PAM line is `sufficient`: removing or reordering it can
   never lock you out. Backups of every modified file are kept.
+- **Fingerprint takes precedence** when `pam_fprintd` is installed
+  (e.g. via [dynabook-x40j-fprintd](https://github.com/brrrassica/dynabook-x40j-fprintd)):
+  the reader gets a 5-second window, and the IR camera only engages
+  after it expires without a match.
 - The RGB camera stays fully free for video calls etc. — authentication
   only ever touches the IR node (`/dev/video2`).
 
@@ -46,6 +50,14 @@ Nothing to do. `sudo` just works while your face is visible; repeat
 `sudo` calls within the 5-minute timestamp window don't even touch the
 camera. The Omarchy lock screen (system → lock) also offers the face
 check before falling back to the password.
+
+Authentication order for `sudo` and the lock screen:
+
+```text
+1. fingerprint  (5 s window; skipped when pam_fprintd is absent)
+2. IR face check (camera + emitter run only while scanning)
+3. password     (always available as the last resort)
+```
 
 ## Tuning
 

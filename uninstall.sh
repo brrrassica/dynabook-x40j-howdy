@@ -30,6 +30,8 @@ BAK=$(ls -1t /etc/pam.d/sudo.bak.* 2>/dev/null | head -1 || true)
 echo ">> Restoring /etc/pam.d/omarchy-lock-password from newest backup..."
 BAK=$(ls -1t /etc/pam.d/omarchy-lock-password.bak.* 2>/dev/null | head -1 || true)
 [ -n "$BAK" ] && cp -a "$BAK" /etc/pam.d/omarchy-lock-password && echo "   restored $BAK"
+echo "   (the fingerprint line from the combined stack is removed with it;"
+echo "    re-add it with dynabook-x40j-fprintd/scripts/pam-fingerprint.sh)"
 
 echo ">> Restoring howdy config.ini from newest backup..."
 BAK=$(ls -1t /etc/howdy/config.ini.bak.* 2>/dev/null | head -1 || true)

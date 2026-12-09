@@ -285,51 +285,63 @@ sed -i 's|^timeout = .*|timeout = 10|' /etc/howdy/config.ini
 echo ">> Pointing howdy at the IR camera..."
 sed -i 's|^device_path = .*|device_path = /dev/video2|' /etc/howdy/config.ini
 
-# --------------------------------------------------------------- sudo PAM
-# Keep the FIRST backup only: re-runs must not overwrite the
-# pristine pre-howdy file with the already-wired one.
-echo ">> Wiring Howdy into /etc/pam.d/sudo (face first, password fallback)..."
-ls /etc/pam.d/sudo.bak.* >/dev/null 2>&1 || cp -a /etc/pam.d/sudo "/etc/pam.d/sudo.bak.$TS"
-LINE='auth\t\tsufficient\tpam_python3.so /usr/lib/security/howdy/pam.py'
-if ! grep -q 'howdy/pam.py' /etc/pam.d/sudo; then
-	python3 - "$LINE" <<'PY'
+# --------------------------------------------------------------- auth stacks
+# Combined authentication order for sudo and the lock screen:
+#   1. fingerprint reader (5 s window)  - only if pam_fprintd is installed
+#   2. IR camera face check (our pam.py; emitter lifecycle inside)
+#   3. password (system-auth / pam_unix)
+# Both biometric lines are 'sufficient': the first success wins. The
+# fingerprint reader gets 5 seconds (max-tries=1); the camera only
+# engages once that window expires without a match.
+pam_add_auth() {
+	# pam_add_auth FILE [KEY|LINE]... - insert auth lines right after
+	# the #%PAM-1.0 header. A line whose KEY is already present is
+	# updated in place when its args differ, so re-runs (and the
+	# fprintd repo's own wiring script) converge on the same stack.
+	local file=$1; shift
+	python3 - "$file" "$@" <<'PY'
 import sys
 from pathlib import Path
-line = sys.argv[1].replace('\\t', '\t')
-p = Path('/etc/pam.d/sudo')
-text = p.read_text()
-if text.startswith('#%PAM-1.0'):
-    parts = text.split('\n', 1)
-    # split() strips the delimiter, so rejoin it or the inserted line
-    # ends up concatenated with the first real directive.
-    new = parts[0] + '\n' + line + '\n' + parts[1] if len(parts) > 1 else parts[0] + '\n' + line
-else:
-    new = line + '\n' + text
-p.write_text(new)
+
+path, items = Path(sys.argv[1]), sys.argv[2:]
+text = path.read_text()
+head, sep, body = text.partition('\n')
+if not text.startswith('#%PAM-1.0'):
+	head = ''
+for item in items:
+	key, line = item.split('|', 1)
+	if key not in body:
+		body = line + '\n' + body
+	elif line not in body:
+		body = '\n'.join(line if key in ln else ln
+				 for ln in body.split('\n'))
+path.write_text(head + '\n' + body if head else body)
 PY
+}
+
+echo ">> Wiring fingerprint (5 s) + Howdy into /etc/pam.d/sudo..."
+# Keep the FIRST backup only: re-runs must not overwrite the
+# pristine pre-howdy file with the already-wired one.
+ls /etc/pam.d/sudo.bak.* >/dev/null 2>&1 || cp -a /etc/pam.d/sudo "/etc/pam.d/sudo.bak.$TS"
+HOWDY_LINE=$'auth\t\tsufficient\tpam_python3.so /usr/lib/security/howdy/pam.py'
+FP_LINE=$'auth\t\tsufficient\tpam_fprintd.so max-tries=1 timeout=5'
+if [ -f /usr/lib/security/pam_fprintd.so ]; then
+	pam_add_auth /etc/pam.d/sudo "pam_fprintd.so|$FP_LINE" "howdy/pam.py|$HOWDY_LINE"
+else
+	pam_add_auth /etc/pam.d/sudo "howdy/pam.py|$HOWDY_LINE"
 fi
 
 # --------------------------------------------------------------- lock screen
-echo ">> Wiring Howdy into /etc/pam.d/omarchy-lock-password (screen unlock)..."
+echo ">> Wiring fingerprint (5 s) + Howdy into /etc/pam.d/omarchy-lock-password..."
 ls /etc/pam.d/omarchy-lock-password.bak.* >/dev/null 2>&1 \
 	|| cp -a /etc/pam.d/omarchy-lock-password "/etc/pam.d/omarchy-lock-password.bak.$TS"
-LOCK_LINE='auth       sufficient                  pam_python3.so /usr/lib/security/howdy/pam.py'
-if ! grep -q 'howdy/pam.py' /etc/pam.d/omarchy-lock-password; then
-	python3 - "$LOCK_LINE" <<'PY'
-import sys
-from pathlib import Path
-line = sys.argv[1].replace('\\t', '\t')
-p = Path('/etc/pam.d/omarchy-lock-password')
-text = p.read_text()
-if text.startswith('#%PAM-1.0'):
-    parts = text.split('\n', 1)
-    # split() strips the delimiter, so rejoin it or the inserted line
-    # ends up concatenated with the first real directive.
-    new = parts[0] + '\n' + line + '\n' + parts[1] if len(parts) > 1 else parts[0] + '\n' + line
-else:
-    new = line + '\n' + text
-p.write_text(new)
-PY
+HOWDY_LINE_LOCK=$'auth       sufficient                  pam_python3.so /usr/lib/security/howdy/pam.py'
+FP_LINE_LOCK=$'auth       sufficient                  pam_fprintd.so max-tries=1 timeout=5'
+if [ -f /usr/lib/security/pam_fprintd.so ]; then
+	pam_add_auth /etc/pam.d/omarchy-lock-password \
+		"pam_fprintd.so|$FP_LINE_LOCK" "howdy/pam.py|$HOWDY_LINE_LOCK"
+else
+	pam_add_auth /etc/pam.d/omarchy-lock-password "howdy/pam.py|$HOWDY_LINE_LOCK"
 fi
 
 cat <<'EOF'
@@ -351,6 +363,10 @@ Installed. Next steps:
   4. Recovery (if anything breaks, as root):
          cp -a /etc/pam.d/sudo.bak.* /etc/pam.d/sudo   # newest backup
          cp -a /etc/pam.d/omarchy-lock-password.bak.* /etc/pam.d/omarchy-lock-password
+
+Authentication order (when the fingerprint reader is set up):
+fingerprint (5 s window) -> IR face check -> password. The camera only
+engages after the fingerprint window expires; the first success wins.
 
 The camera streams only for the duration of each face check and the
 emitter is extinguished right after - nothing runs in the background.
