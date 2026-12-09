@@ -175,7 +175,7 @@ sudo scripts/camera-test.sh probe             # MSXU state + capture check
 ## Notes & caveats
 
 - **Password fallback is always preserved.** If the face check fails,
-  times out or the emitter discovery is missing, you get the normal
+  times out or the emitter check fails, you get the normal
   password prompt. The PAM line is `sufficient`, so removing/reordering
   it can never lock you out of sudo; backups of every modified file are
   kept next to the original.
