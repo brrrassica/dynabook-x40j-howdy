@@ -4,8 +4,8 @@
 #
 # What it does:
 #   1. Installs required packages (repo + AUR)
-#   2. Builds and installs the IR emitter tools + root helper
-#   3. Discovers the emitter control (one-time capture-verified probe)
+#   2. Builds and installs the IR emitter tool (MSXU) + root helper
+#   3. Verifies the emitter by capture (probe)
 #   4. Installs the Python-3 PAM module (on-demand emitter + camera) into Howdy
 #   5. Wires Howdy into /etc/pam.d/sudo (face first, password fallback)
 #
@@ -47,13 +47,12 @@ pacman -Q v4l-utils &>/dev/null || pacman -S --noconfirm --needed v4l-utils
 pacman -Q gcc &>/dev/null || pacman -S --noconfirm --needed gcc
 
 # ------------------------------------------------------- emitter tools
-echo ">> Building and installing the IR emitter tools..."
+echo ">> Building and installing the IR emitter tool (MSXU)..."
 install -Dm755 "$REPO_DIR/bridge/howdy-camera-ir-setup.sh" /usr/local/bin/howdy-camera-ir-setup.sh
 install -Dm755 "$REPO_DIR/scripts/ir-frame-check.py"       /usr/local/bin/howdy-ir-frame-check.py
 install -Dm755 "$REPO_DIR/bridge/howdy-enroll.sh"          /usr/local/bin/howdy-enroll
-gcc "$REPO_DIR/emitter/ir-toggle-usb.c" -o /usr/local/bin/ir-toggle-usb
-gcc "$REPO_DIR/emitter/chicony-ir-toggle.c" -o /usr/local/bin/chicony-ir-toggle
-chmod 755 /usr/local/bin/ir-toggle-usb /usr/local/bin/chicony-ir-toggle
+gcc "$REPO_DIR/emitter/msxu-faceauth.c" -o /usr/local/bin/msxu-faceauth
+chmod 755 /usr/local/bin/msxu-faceauth
 
 # The user-unit/PAM flow invokes the root helper without a password
 # prompt (PAM can't interact). Rule is limited to this script and the
@@ -74,20 +73,13 @@ id -nG "$REAL_USER" | grep -qw video || usermod -aG video "$REAL_USER"
 # Record the installed mode so uninstall.sh knows which artifacts to remove.
 printf '%s\n' "ir" > /etc/howdy-camera-mode
 
-# ------------------------------------------------- emitter discovery
-if [ -f /etc/howdy-camera-ir-emitter.conf ]; then
-	echo ">> Emitter control already discovered (/etc/howdy-camera-ir-emitter.conf)"
-else
-	echo ">> Discovering the IR emitter control (one-time, ~30 s)..."
-	echo "   Point the laptop at your face or a wall; the probe validates by"
-	echo "   measuring captured-frame brightness, not by looking at the LED."
-	if ! /usr/local/bin/howdy-camera-ir-setup.sh probe; then
-		echo ">> WARNING: no working emitter control found. See research/README.md" >&2
-		echo "   and try linux-enable-ir-emitter (auto-configures any UVC camera);" >&2
-		echo "   install.sh can still proceed but face checks will be dark." >&2
-		sleep 2
-	fi
-	/usr/local/bin/howdy-camera-ir-setup.sh off 2>/dev/null || true
+# ------------------------------------------------- emitter verification
+echo ">> Verifying the IR emitter (MSXU probe)..."
+if ! /usr/local/bin/howdy-camera-ir-setup.sh probe; then
+	echo ">> WARNING: emitter not strobing after probe. See research/README.md" >&2
+	echo "   (the helper's rebind fallback ran; a reboot may also clear it)." >&2
+	echo "   Install proceeds, but face checks would be dark until fixed." >&2
+	sleep 2
 fi
 
 # --------------------------------------------------------- howdy pam module
@@ -200,9 +192,10 @@ chmod 755 /usr/lib/security/howdy/cli.py
 rm -rf /usr/lib/security/howdy/__pycache__ /usr/lib/security/howdy/cli/__pycache__ \
 	/usr/lib/security/howdy/recorders/__pycache__
 
-# IR tuning: the unlit background of the GREY feed stays dark (~40% of
-# pixels at gain floor), so a moderately high threshold tolerates that
-# while still skipping genuinely unlit frames (emitter failure).
+# IR tuning: compare.py counts the percentage of fully-black pixels per
+# frame; the strobe's lit frames are mostly above the ~16/255 ambient
+# floor, so the stock 50 is a reasonable start. Fine-tune after enrollment
+# with `sudo howdy test` if frames get skipped as "too dark".
 # Snapshot the pristine config before any installer seds touch it, so the
 # backup can actually restore the pre-install configuration.
 cp -a /usr/lib/security/howdy/config.ini "/usr/lib/security/howdy/config.ini.bak.$TS"
