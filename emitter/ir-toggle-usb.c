@@ -1,16 +1,20 @@
 /*
- * ir-toggle-usb.c - enable/disable the IR emitter of the Dynabook PORTEGE
- * X40-J "Face Authentic" camera (Chicony 04f2:b6f0) with raw USB class
- * requests through usbfs.
+ * ir-toggle-usb.c - DIAGNOSTIC ONLY: send raw USB class requests
+ * (GET_LEN / GET_CUR / SET_CUR) through usbfs to the Dynabook PORTEGE
+ * X40-J "Face Authentic" camera (Chicony 04f2:b6f0).
  *
- * Why not the UVCIOC_CTRL_QUERY approach (vendored chicony-ir-toggle.c)?
- * That ioctl only works for extension-unit controls that are *mapped* in
- * the uvcvideo driver, and mapping (UVCIOC_CTRL_ADD) is a root-only,
- * sticky operation - a wrong size guess wedges the control until the
- * module is reloaded. This tool instead sends the standard UVC class
- * requests (GET_LEN / SET_CUR) straight to the device over usbfs, which
- * works while uvcvideo holds the interface (control transfers do not
- * conflict with the claimed interface) and leaves no driver state behind.
+ * NOT the production emitter tool - use msxu-faceauth.c. Findings from
+ * this tool (see research/README.md for the full story):
+ *   - while uvcvideo claims the IR interface, usbfs refuses class
+ *     requests to it with EBUSY (kernel check_ctrlrecip)
+ *   - after unbinding uvcvideo, this firmware STALLs (EPIPE)
+ *     GET_INFO / GET_LEN / SET_CUR on the descriptor-declared
+ *     selectors (unit 14 sel 3/5, unit 10 sel 1/2) at every length
+ *   - the one selector that works everywhere is unit 14 selector 6 -
+ *     undeclared in bmControls - which msxu-faceauth.c reaches
+ *     through UVCIOC_CTRL_QUERY without any unbinding
+ * The -l option forces the transfer length, needed because GET_LEN
+ * stalls on the same selectors.
  *
  * Hardware facts (from `lsusb -v -d 04f2:b6f0`, see research/):
  *   - the IR camera is USB interface 2 of the composite device,
@@ -101,14 +105,16 @@ int main(int argc, char **argv)
 	int iface = 2;
 	unsigned unit = 0x0e, selector = 0x03;
 	const char *cmd = NULL, *hexarg = NULL;
+	unsigned forced_len = 0;
 	int opt;
 
-	while ((opt = getopt(argc, argv, "B:i:u:s:")) != -1) {
+	while ((opt = getopt(argc, argv, "B:i:u:s:l:")) != -1) {
 		switch (opt) {
 		case 'B': devnode = optarg; break;
 		case 'i': iface = atoi(optarg); break;
 		case 'u': unit = strtoul(optarg, NULL, 0); break;
 		case 's': selector = strtoul(optarg, NULL, 0); break;
+		case 'l': forced_len = strtoul(optarg, NULL, 0); break;
 		default:
 			fprintf(stderr, usage, argv[0]);
 			return 1;
@@ -176,9 +182,15 @@ int main(int argc, char **argv)
 	} else if (!strcmp(cmd, "set")) {
 		unsigned char buf[256] = {0};
 		unsigned len = 2;
-		unsigned char lenbuf[2] = {0, 0};
-		if (xfer(fd, RT_GET, UVC_GET_LEN, val, idx, 2, lenbuf) >= 0)
-			len = lenbuf[0] | (lenbuf[1] << 8);
+		if (forced_len) {
+			/* GET_LEN stalls on this firmware for the interesting
+			 * selectors - allow forcing the control size. */
+			len = forced_len;
+		} else {
+			unsigned char lenbuf[2] = {0, 0};
+			if (xfer(fd, RT_GET, UVC_GET_LEN, val, idx, 2, lenbuf) >= 0)
+				len = lenbuf[0] | (lenbuf[1] << 8);
+		}
 		int n = 0;
 		if (hexarg) {
 			n = parse_hex(hexarg, buf, sizeof(buf));
@@ -191,7 +203,7 @@ int main(int argc, char **argv)
 		/* zero-pad / truncate to the control size */
 		rc = xfer(fd, RT_SET, UVC_SET_CUR, val, idx, len, buf);
 		if (rc >= 0)
-			printf("SET_CUR ok (%u bytes, payload %s)\n", len,
+			printf("SET_CUR ok (len %u, payload %s)\n", len,
 			       hexarg ? hexarg : "00");
 		else {
 			printf("SET_CUR failed: %s\n", strerror(errno));
