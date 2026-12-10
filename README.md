@@ -51,13 +51,39 @@ Nothing to do. `sudo` just works while your face is visible; repeat
 camera. The Omarchy lock screen (system → lock) also offers the face
 check before falling back to the password.
 
-Authentication order for `sudo` and the lock screen:
+### Authentication flow
+
+This project is one half of the X40-J biometric setup; its counterpart
+is [dynabook-x40j-fprintd](https://github.com/brrrassica/dynabook-x40j-fprintd)
+(the Synaptics SecurePad fingerprint reader). When both are installed,
+`install.sh` wires a combined PAM stack into `/etc/pam.d/sudo` and
+`/etc/pam.d/omarchy-lock-password`:
 
 ```text
-1. fingerprint  (5 s window; skipped when pam_fprintd is absent)
-2. IR face check (camera + emitter run only while scanning)
-3. password     (always available as the last resort)
+auth  sufficient  pam_fprintd.so max-tries=1 timeout=5     ← fingerprint
+auth  sufficient  pam_python3.so /usr/lib/security/howdy/pam.py  ← face
+auth  include     system-auth / pam_unix                  ← password
 ```
+
+The decided flow, end to end:
+
+```text
+1. fingerprint   reader gets a 5 s window (max-tries=1)
+                 ├─ touch within 5 s → authenticated, camera never engages
+                 └─ window expires without a match → fall through
+2. IR face check  emitter strobes on, camera streams only while scanning
+                 ├─ face matched → authenticated
+                 └─ no match / timeout / no camera → fall through
+3. password      always available as the last resort
+```
+
+- The first `sufficient` success wins; everything after it is skipped.
+- The camera + emitter **never** run while the fingerprint window is
+  open — verified: zero camera-helper events when a finger is placed.
+- Without the fprintd project installed (`pam_fprintd.so` absent) step 1
+  is simply not wired, and the flow starts at the face check.
+- The fprintd installer inserts/normalizes the same fingerprint line,
+  so re-running either installer converges on this same stack.
 
 ## Tuning
 
@@ -164,6 +190,25 @@ fails, kernel mechanism, strobe metrics, tool inventory):
 - `research/README.md` — findings and raw evidence from this machine
 - `emitter/README.md` — the emitter tools
 - `scripts/camera-probe.sh` — read-only camera-stack inventory
+
+## Related project: the fingerprint reader
+
+The same laptop has a Synaptics SecurePad fingerprint reader
+(`06cb:00d4`), which needs a forked `libfprint`/`fprintd` to work at
+all — that is
+[dynabook-x40j-fprintd](https://github.com/brrrassica/dynabook-x40j-fprintd)'s
+job. The two projects are designed to be installed together:
+
+- **fprintd first**: `pam_fprintd.so max-tries=1 timeout=5` sits at the
+  top of the stack — a touch within 5 s authenticates instantly and the
+  camera never engages.
+- **howdy second**: the IR face check runs only if the fingerprint
+  window expired without a match.
+- **password last**: unchanged fallback, always available.
+
+Both installers wire and normalize the same combined stack, so you can
+run them in any order (or re-run either after an Omarchy update).
+Installing only this project gives face → password as before.
 
 ## License
 
