@@ -191,24 +191,25 @@ fails, kernel mechanism, strobe metrics, tool inventory):
 - `emitter/README.md` — the emitter tools
 - `scripts/camera-probe.sh` — read-only camera-stack inventory
 
-## Related project: the fingerprint reader
+## Related projects: the rest of the X40-J biometric stack
 
-The same laptop has a Synaptics SecurePad fingerprint reader
-(`06cb:00d4`), which needs a forked `libfprint`/`fprintd` to work at
-all — that is
-[dynabook-x40j-fprintd](https://github.com/brrrassica/dynabook-x40j-fprintd)'s
-job. The two projects are designed to be installed together:
+This repo is one of three that together turn the Dynabook Portégé
+X40-J into a fully biometric Linux laptop:
 
-- **fprintd first**: `pam_fprintd.so max-tries=1 timeout=5` sits at the
-  top of the stack — a touch within 5 s authenticates instantly and the
-  camera never engages.
-- **howdy second**: the IR face check runs only if the fingerprint
-  window expired without a match.
-- **password last**: unchanged fallback, always available.
-
-Both installers wire and normalize the same combined stack, so you can
-run them in any order (or re-run either after an Omarchy update).
-Installing only this project gives face → password as before.
+- [dynabook-x40j-fprintd](https://github.com/brrrassica/dynabook-x40j-fprintd)
+  — the **Synaptics SecurePad fingerprint reader** (`06cb:00d4`),
+  which needs a forked `libfprint`/`fprintd` to work at all. It takes
+  precedence in the auth flow: a touch within its 5-second window
+  authenticates instantly and this camera never engages. Both
+  installers wire and normalize the same combined stack, so you can
+  run them in any order (or re-run either after an Omarchy update).
+  Installing only this project gives face → password as before.
+- [vpasskey-btw](https://github.com/brrrassica/vpasskey-btw) — a
+  **TPM-backed virtual FIDO2 passkey** for the browser: every WebAuthn
+  prompt is approved by a fingerprint scan (via `fprintd`) or a face
+  check (via the polkit stack that `pam_fprintd`/howdy feed). It needs
+  exactly what the other two repos provide: a working sensor behind
+  `fprintd` and `pam_fprintd.so` in the polkit stack.
 
 ## License
 
