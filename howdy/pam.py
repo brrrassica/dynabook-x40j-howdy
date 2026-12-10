@@ -6,7 +6,7 @@
 # pam_python3.so) because the emitter lifecycle has to wrap the whole
 # face check: the 940 nm flood emitter only strobes once the host
 # selects face-authentication mode (MSXU control, see
-# research/README.md), so the root helper
+# emitter/README.md), so the root helper
 # (`howdy-camera-ir-setup.sh on`) sets the mode - capture verified,
 # with a rebind fallback - just before the face check, and returns the
 # camera to plain-stream mode (`off`) right after. The emitter

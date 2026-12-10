@@ -187,7 +187,6 @@ undeclared-but-working 9-byte control) is what this project adds.
 Deeper material (hardware analysis, why every other control route
 fails, kernel mechanism, strobe metrics, tool inventory):
 
-- `research/README.md` — findings and raw evidence from this machine
 - `emitter/README.md` — the emitter tools
 - `scripts/camera-probe.sh` — read-only camera-stack inventory
 

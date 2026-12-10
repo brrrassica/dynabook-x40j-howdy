@@ -55,7 +55,7 @@ test_ir() {
 	capture "$IR_DEV" "$OUTDIR/ir-on.raw" "$IR_FRAMES"
 	python3 "$CHECK" "$OUTDIR/ir-on.raw" 640 360 "$IR_FRAMES" "$BEST_MIN" \
 		&& echo ">> emitter STROBING" \
-		|| { echo ">> FAILED: stream stayed dark (see research/README.md)" >&2; return 1; }
+		|| { echo ">> FAILED: stream stayed dark (see emitter/README.md)" >&2; return 1; }
 
 	# The strobe pattern is lit/dark alternating; save the brightest frame
 	# as a PNG for eyeballing (the emitter itself is 940 nm, invisible).

@@ -15,7 +15,7 @@
 # Unlike surface-howdy there is no v4l2loopback bridge, no ffmpeg, no
 # systemd user unit and no kernel patches: the IR camera is a plain UVC
 # GREY device (/dev/video2) that Howdy reads directly. The only hardware
-# quirk is the vendor-controlled flood emitter (see bridge/ and research/).
+# quirk is the vendor-controlled flood emitter (see bridge/ and emitter/).
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -82,7 +82,7 @@ printf '%s\n' "ir" > /etc/howdy-camera-mode
 # ------------------------------------------------- emitter verification
 echo ">> Verifying the IR emitter (MSXU probe)..."
 if ! /usr/local/bin/howdy-camera-ir-setup.sh probe; then
-	echo ">> WARNING: emitter not strobing after probe. See research/README.md" >&2
+	echo ">> WARNING: emitter not strobing after probe. See emitter/README.md" >&2
 	echo "   (the helper's rebind fallback ran; a reboot may also clear it)." >&2
 	echo "   Install proceeds, but face checks would be dark until fixed." >&2
 	sleep 2
@@ -93,7 +93,7 @@ fi
 # compare.py; the Python parts live in /usr/lib/howdy. We bypass the
 # native module and keep the Python PAM interface (pam.py loaded via
 # pam_python3.so) because the IR emitter lifecycle has to wrap the whole
-# face check (see research/README.md). pam.py also sets HOWDY_USER_CONFIG
+# face check (see emitter/README.md). pam.py also sets HOWDY_USER_CONFIG
 # so each user can tune dark_threshold/certainty/timeout without root.
 echo ">> Installing Python-3 PAM module..."
 install -Dm644 "$REPO_DIR/howdy/pam.py" /usr/lib/security/howdy/pam.py

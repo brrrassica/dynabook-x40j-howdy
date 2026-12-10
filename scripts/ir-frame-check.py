@@ -8,7 +8,7 @@
 #
 # The X40-J emitter strobes: lit and dark frames alternate (dark ~18/255,
 # lit ~38-46/255 measured; a truly unlit stream is a flat ~16/255, see
-# research/README.md). The correct metric is therefore the BRIGHTEST frame
+# emitter/README.md). The correct metric is therefore the BRIGHTEST frame
 # (best_mean), not the worst: a strobing capture always contains lit frames
 # while a dark one never rises above the ~16-18 ambient floor.
 #

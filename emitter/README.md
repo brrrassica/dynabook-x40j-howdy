@@ -1,8 +1,10 @@
 # emitter/
 
 Tools that drive the IR flood emitter of the Chicony 04f2:b6f0
-"Face Authentic" camera (see `../research/README.md` for the full
-hardware analysis).
+"Face Authentic" camera. The full hardware analysis lives on the
+project site's [technical
+page](https://brrrassica.github.io/dynabook-x40j-howdy/technical.html)
+and in the site source at `../site/src/technical.md`.
 
 The emitter only strobes (lit/dark alternating frames) once the host
 selects face-authentication mode through Microsoft's camera extension

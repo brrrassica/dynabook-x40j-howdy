@@ -2,9 +2,7 @@
 
 Technical background for [dynabook-x40j-howdy](index.html). The
 user-facing docs live on the [front page](index.html); this page is
-the deep dive. Full raw findings and evidence:
-[research/README.md](https://github.com/brrrassica/dynabook-x40j-howdy/blob/master/research/README.md)
-in the repo.
+the deep dive.
 
 ## The camera
 
@@ -134,4 +132,7 @@ uninstall restore) is carried over from surface-howdy as-is.
 - [Microsoft Extensions to USB Video Class 1.5](https://learn.microsoft.com/en-us/windows-hardware/drivers/stream/uvc-extensions-1-5)
 - [chicony-ir-toggle](https://github.com/PetePriority/chicony-ir-toggle) (MIT)
 - [linux-enable-ir-emitter](https://github.com/EmixamPP/linux-enable-ir-emitter) (MIT)
+- [howdy#269](https://github.com/boltgolt/howdy/issues/269) — the same
+  dark-emitter issue class on Lenovo Chicony cameras
+- Face detection: YuNet (`opencv_zoo` `face_detection_yunet_2023mar.onnx`)
 - [howdy](https://github.com/boltgolt/howdy) + [ArchWiki Howdy](https://wiki.archlinux.org/title/Howdy)

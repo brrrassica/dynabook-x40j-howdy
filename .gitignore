@@ -2,7 +2,6 @@ plans/
 *.raw
 *.o
 *.png
-!research/**
 !assets/**
 site/.venv/
 site/_build/

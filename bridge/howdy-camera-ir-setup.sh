@@ -11,7 +11,7 @@
 #   howdy-camera-ir-setup.sh probe -> diagnostics: control state + capture
 #                                     verification (also used by install.sh)
 #
-# How it works (see research/README.md for the full story): the IR camera
+# How it works (see emitter/README.md for the full story): the IR camera
 # (/dev/video2, Chicony 04f2:b6f0 "Face Authentic") streams flat ~16/255
 # ambient frames until the host selects face-authentication mode through
 # Microsoft's camera extension unit (MSXU, unit 14, selector 6, 9-byte
