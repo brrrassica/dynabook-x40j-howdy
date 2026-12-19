@@ -76,9 +76,6 @@ visudo -c -f /etc/sudoers.d/howdy-camera-ir-setup || {
 # the video nodes, but keep the group membership for robustness).
 id -nG "$REAL_USER" | grep -qw video || usermod -aG video "$REAL_USER"
 
-# Record the installed mode so uninstall.sh knows which artifacts to remove.
-printf '%s\n' "ir" > /etc/howdy-camera-mode
-
 # ------------------------------------------------- emitter verification
 echo ">> Verifying the IR emitter (MSXU probe)..."
 if ! /usr/local/bin/howdy-camera-ir-setup.sh probe; then

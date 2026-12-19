@@ -19,9 +19,12 @@ rm -f /usr/local/bin/howdy-ir-frame-check.py
 rm -f /usr/local/bin/ir-toggle-usb
 rm -f /usr/local/bin/chicony-ir-toggle
 rm -f /usr/local/bin/howdy-enroll
+rm -f /usr/local/bin/msxu-faceauth
 rm -f /etc/sudoers.d/howdy-camera-ir-setup
 rm -f /etc/howdy-camera-ir-emitter.conf
 rm -f /etc/howdy-camera-mode
+rm -f "$REAL_HOME/.config/howdy/config.ini"
+rmdir "$REAL_HOME/.config/howdy" 2>/dev/null || true
 
 echo ">> Restoring /etc/pam.d/sudo from newest backup..."
 BAK=$(ls -1t /etc/pam.d/sudo.bak.* 2>/dev/null | head -1 || true)

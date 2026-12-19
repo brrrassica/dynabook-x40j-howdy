@@ -77,8 +77,8 @@ for m in /dev/media*; do
 done
 
 sec "IR emitter quick check"
-echo "Constant ~16/255 frames from $OUT"'/dev/video2 = camera streams but the' >>"$OUT"
-echo "flood emitter is off. Verify with: sudo scripts/camera-test.sh ir" >>"$OUT"
-echo "(discovery: sudo scripts/camera-test.sh emitter-probe)" >>"$OUT"
+echo 'Constant ~16/255 frames from /dev/video2 = camera streams but the' >>"$OUT"
+echo 'flood emitter is off. Verify with: sudo scripts/camera-test.sh ir' >>"$OUT"
+echo '(discovery: sudo scripts/camera-test.sh probe)' >>"$OUT"
 
 echo "Probe complete: $OUT"
