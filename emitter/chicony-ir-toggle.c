@@ -14,9 +14,10 @@
  * "Face Authentic") declares extension unit 0x0e with GUID
  * {0f3f95dc-2632-4c4e-92c9-a04782f43bc8}, but its control bitmap only has
  * a set-only control 3 and a get-only control 5 - selector 0x0e is NOT a
- * valid control on this unit. Use scripts/camera-test.sh emitter-probe
- * (emitter/ir-toggle-probe.c) to find the working unit/selector/payload
- * on this hardware; this tool is kept as the known-good baseline.
+ * valid control on this unit. The working unit/selector/payload on this
+ * hardware was found with emitter/ir-toggle-usb.c (raw-usbfs probe) and
+ * is driven by emitter/msxu-faceauth.c; this tool is kept as the
+ * known-good baseline.
  *
  * Build: gcc chicony-ir-toggle.c -o chicony-ir-toggle
  * Usage: chicony-ir-toggle [-d DEVICE] <on|off>
@@ -100,7 +101,8 @@ int main(int argc, char *argv[]) {
            case ENOENT:
                 printf("The control is not mapped in the driver; run as root\n");
                 printf("(root maps it via UVCIOC_CTRL_ADD) or try a different\n");
-                printf("unit/selector - see emitter/ir-toggle-probe.c.\n");
+                printf("unit/selector - see emitter/ir-toggle-usb.c\n");
+                printf("(raw-usbfs probe) and emitter/msxu-faceauth.c.\n");
                 break;
         }
         return -1;
